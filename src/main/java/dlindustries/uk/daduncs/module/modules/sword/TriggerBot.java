@@ -30,13 +30,11 @@ import dlindustries.uk.daduncs.module.Category;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.module.modules.client.ClickGUI;
 import dlindustries.uk.daduncs.module.modules.client.Friends;
-import dlindustries.uk.daduncs.module.modules.mace.AutoMaceV1;
 import dlindustries.uk.daduncs.module.modules.mace.MaceSwap;
 import dlindustries.uk.daduncs.module.modules.crystal.HitManager;
 import dlindustries.uk.daduncs.module.setting.bool;
 import dlindustries.uk.daduncs.module.setting.range;
 import dlindustries.uk.daduncs.module.setting.mode;
-import dlindustries.uk.daduncs.module.setting.number;
 import dlindustries.uk.daduncs.utils.*;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.Entity;
@@ -91,18 +89,15 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 	private final range axeDelay = new range(EncryptedString.of("Axe Delay"), 50, 1000, 1, 780, 800);
 	private final range maceDelay = new range(EncryptedString.of("Mace Delay"), 50, 1000, 1, 50, 50);
 
-	private final bool inScreen = new bool(EncryptedString.of("Work In Screen"), false);
 	private final bool whileUse = new bool(EncryptedString.of("While Use"), false);
 	private final bool checkShield = new bool(EncryptedString.of("Check Shield"), false);
 	private final bool onlyCritSword = new bool(EncryptedString.of("Only Crit Sword"), false);
 	private final bool onlyCritAxe = new bool(EncryptedString.of("Only Crit Axe"), false);
-	private final bool swing = new bool(EncryptedString.of("Swing Hand"), true);
 	private final bool whileAscend = new bool(EncryptedString.of("While Ascending"), false);
-	private final bool clickSimulation = new bool(EncryptedString.of("Click Simulation"), true);
 	private final bool strayBypass = new bool(EncryptedString.of("Bypass Mode"), true);
 	private final bool allEntities = new bool(EncryptedString.of("All Entities"), false);
-	private final bool useShield = new bool(EncryptedString.of("Use Shield"), false);
-	private final number shieldTime = new number(EncryptedString.of("Shield Time"), 100, 1000, 350, 1);
+	private final bool useShield = new bool(EncryptedString.of("Use Shield"), false)
+			.setDescription(EncryptedString.of("Allows the Use key to raise your offhand shield"));
 	private final bool sticky = new bool(EncryptedString.of("Same Player"), false);
 
 	private final TimerUtils timer = new TimerUtils();
@@ -118,19 +113,13 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 		addSettings(enableSwords, enableAxes, enableMaces, enableOthers,
 				swordClick, axeClick, maceClick, otherClick,
 				swordDelay, axeDelay, maceDelay,
-				inScreen, whileUse, checkShield, whileAscend, sticky,
-				onlyCritSword, onlyCritAxe, swing, clickSimulation,
-				strayBypass, allEntities, useShield, shieldTime);
+				whileUse, checkShield, whileAscend, sticky,
+				onlyCritSword, onlyCritAxe,
+				strayBypass, allEntities, useShield);
 	}
 
 	@Override
 	public void onEnable() {
-		AutoMaceV1 autoMace = System.INSTANCE.getModuleManager().getModule(AutoMaceV1.class);
-		if (autoMace != null && autoMace.isEnabled()) {
-			autoMace.setEnabled(false);
-			Notice.show("AutoMace was turned off to not interfere with the Trigger Bot");
-		}
-
 		currentDelay = swordDelay.getRandomValueInt();
 		eventManager.add(TickListener.class, this);
 		eventManager.add(AttackListener.class, this);
@@ -150,7 +139,8 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 	@Override
 	public void onTick() {
 		try {
-			if (!inScreen.getValue() && mc.currentScreen != null) return;
+			if (mc.player == null || !mc.player.isAlive() || mc.player.isSpectator()
+					|| mc.currentScreen != null || mc.getOverlay() != null || !mc.isWindowFocused()) return;
 
 			HitManager hitManager = HitManager.getInstance();
 			if (hitManager != null && hitManager.isEnabled() && hitManager.isSlamActive()) {
@@ -167,7 +157,12 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 			boolean isSword = mainHandStack.isIn(ItemTags.SWORDS);
 			boolean isAxe = mainHandStack.isIn(ItemTags.AXES);
 			boolean isMace = mainHandStack.isOf(Items.MACE);
-			boolean isOther = !isSword && !isAxe && !isMace;
+			boolean isSpear = mainHandStack.contains(DataComponentTypes.PIERCING_WEAPON);
+			boolean isOther = !isSword && !isAxe && !isMace && !isSpear;
+
+			if (isSpear) {
+				return;
+			}
 
 			if ((isSword && !enableSwords.getValue()) ||
 					(isAxe && !enableAxes.getValue()) ||
@@ -229,7 +224,7 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 
 	private void handleAttack(range delaySetting, boolean isMace, boolean enforceCrit) {
 
-		if (AntibanbyDaduncs.isSlotPending() || AntibanbyDaduncs.isBlockActionSent() || AntibanbyDaduncs.isAttackSent() || AntibanbyDaduncs.isMovementSent()) {
+		if (!AntibanbyDaduncs.canAttackNow()) {
 			return;
 		}
 
@@ -263,8 +258,7 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 			maxReach -= Math.min(0.20, horizSpeed * 0.6);
 		}
 
-		java.util.Optional<Vec3d> rayHit = entity.getBoundingBox().raycast(eyePos, eyePos.add(lookVec.multiply(maxReach)));
-		if (rayHit.isEmpty()) {
+		if (!WorldUtils.doesRaycastHitEntity(mc.player, entity, maxReach)) {
 			return;
 		}
 
@@ -275,13 +269,11 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 		}
 
 		if (timer.delay(currentDelay)) {
-			if (useShield.getValue() && mc.player.getOffHandStack().isOf(Items.SHIELD) && mc.player.isBlocking()) {
+			if (mc.player.isUsingItem()) {
 				if (mc.interactionManager != null) {
 					mc.interactionManager.stopUsingItem(mc.player);
 				}
-				MouseSimulation.mouseRelease(GLFW.GLFW_MOUSE_BUTTON_RIGHT);
-			} else if (mc.player.isUsingItem() && mc.interactionManager != null) {
-				mc.interactionManager.stopUsingItem(mc.player);
+				return;
 			}
 
 			HitManager hitManager = HitManager.getInstance();
@@ -294,16 +286,17 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 				maceSwap.handleAttack(entity);
 			}
 
-			boolean holdingMace = isMace || (maceSwap != null && maceSwap.isEnabled() && maceSwap.isSwapActive());
-			if (holdingMace) isMaceAttack = true;
-
-			WorldUtils.hitEntity(entity, swing.getValue());
-
-			if (clickSimulation.getValue()) {
-				MouseSimulation.mouseClick(GLFW.GLFW_MOUSE_BUTTON_LEFT);
+			if (!AntibanbyDaduncs.canAttackNow()) {
+				return;
 			}
 
-			if (holdingMace) isMaceAttack = false;
+			boolean holdingMace = isMace || (maceSwap != null && maceSwap.isEnabled() && maceSwap.isSwapActive());
+			isMaceAttack = holdingMace;
+			try {
+				WorldUtils.hitEntity(entity, true);
+			} finally {
+				isMaceAttack = false;
+			}
 
 			int baseDelay = delaySetting.getRandomValueInt();
 			if (!isMace && ClickGUI.randomisedTiming.getValue()) {
@@ -314,8 +307,6 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 			}
 			currentDelay = Math.max(50, baseDelay);
 			timer.reset();
-		} else if (useShield.getValue() && mc.player.getOffHandStack().isOf(Items.SHIELD)) {
-			MouseSimulation.mouseClick(GLFW.GLFW_MOUSE_BUTTON_RIGHT, shieldTime.getValueInt());
 		}
 	}
 
@@ -370,7 +361,8 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 		MaceSwap maceSwap = MaceSwap.getInstance();
 		if (maceSwap != null && maceSwap.isEnabled() && maceSwap.isSwapActive()) return;
 
-		if (AntibanbyDaduncs.isAttackSent() || !isMousePressed(GLFW.GLFW_MOUSE_BUTTON_LEFT)) {
+		if (AntibanbyDaduncs.isAttackSent() || (!dlindustries.uk.daduncs.managers.InputContext.isVanillaAttack()
+				&& !isMousePressed(GLFW.GLFW_MOUSE_BUTTON_LEFT))) {
 			event.cancel();
 		}
 	}
@@ -381,7 +373,7 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 
 	public boolean isRightClickTriggerActive() {
 		if (!isEnabled() || mc.player == null) return false;
-		if (!inScreen.getValue() && mc.currentScreen != null) return false;
+		if (mc.currentScreen != null) return false;
 
 		ItemStack mainHandStack = mc.player.getMainHandStack();
 		boolean isSword = mainHandStack.isIn(ItemTags.SWORDS);
@@ -407,6 +399,8 @@ public final class TriggerBot extends Module implements TickListener, AttackList
 	@Override
 	public void onItemUse(ItemUseEvent event) {
 		if (mc.player == null) return;
+		if (useShield.getValue() && mc.player.getOffHandStack().isOf(Items.SHIELD)
+				&& !dlindustries.uk.daduncs.managers.InputContext.isModuleUse()) return;
 
 		if (AntibanbyDaduncs.isAttackSent()) {
 			event.cancel();

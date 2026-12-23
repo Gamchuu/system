@@ -112,7 +112,7 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 	@Override
 	public void onEnable() {
 		List<String> disabled = new ArrayList<>();
-		for (Class<? extends Module> type : List.of(HitManager.class, AutoMaceV1.class)) {
+		for (Class<? extends Module> type : List.of(HitManager.class)) {
 			Module module = System.INSTANCE.getModuleManager().getModule(type);
 			if (module != null && module.isEnabled()) {
 				module.setEnabled(false);
@@ -166,6 +166,8 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 	@Override
 	public void onAttack(AttackEvent event) {
 		if (mc.player == null || mc.currentScreen != null) return;
+		if (((dlindustries.uk.daduncs.mixin.MinecraftClientAccessor) mc).getAttackCooldown() > 0) return;
+		if (mc.player.isRiding() || mc.player.isSpectator()) return;
 		if (!isAllowedWeapon()) return;
 		if (SlotManager.hasActiveSwaps() && !SlotManager.isOwnerActive(this)) return;
 
@@ -177,7 +179,12 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 					int axeSlot = InventoryUtils.getAxeSlot();
 					if (axeSlot != -1) {
 						if (!WorldUtils.isAxe(mc.player.getMainHandStack())) {
-							SlotManager.swapTo(this, axeSlot, inputSimulation.getValue(), 0, false, null);
+							if (mc.player.isUsingItem() || actionSentThisTick || !AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending()) {
+								return;
+							}
+							if (!SlotManager.swapTo(this, axeSlot, inputSimulation.getValue(), 6, switchBack.getValue(), this::restoreUseKeyIfNeeded)) {
+								return;
+							}
 						}
 						pendingShieldBreakTarget = playerTarget;
 						slamTimeoutTicks = 5;
@@ -192,6 +199,7 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 
 	public void handleAttack(Entity entity) {
 		if (mc.player == null || mc.currentScreen != null || !(entity instanceof LivingEntity target)) return;
+		if (mc.player.isRiding() || mc.player.isSpectator()) return;
 		if (!isAllowedWeapon()) return;
 		if (SlotManager.hasActiveSwaps() && !SlotManager.isOwnerActive(this)) return;
 		if (!isEntityAllowed(target)) return;
@@ -201,7 +209,12 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 				int axeSlot = InventoryUtils.getAxeSlot();
 				if (axeSlot != -1) {
 					if (!WorldUtils.isAxe(mc.player.getMainHandStack())) {
-						SlotManager.swapTo(this, axeSlot, inputSimulation.getValue(), 0, false, null);
+						if (mc.player.isUsingItem() || actionSentThisTick || !AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending()) {
+							return;
+						}
+						if (!SlotManager.swapTo(this, axeSlot, inputSimulation.getValue(), 6, switchBack.getValue(), this::restoreUseKeyIfNeeded)) {
+							return;
+						}
 					}
 					pendingShieldBreakTarget = playerTarget;
 					slamTimeoutTicks = 5;
@@ -214,7 +227,10 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 	}
 
 	private void processSwap(LivingEntity target) {
-		if (actionSentThisTick || AntibanbyDaduncs.isActionSent() || AntibanbyDaduncs.isSlotPending()) {
+		if (mc.player == null || mc.player.isUsingItem()) {
+			return;
+		}
+		if (actionSentThisTick || !AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending()) {
 			return;
 		}
 
@@ -223,14 +239,6 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 
 		int maceSlot = InventoryUtils.findMace(maceEnchantment, preferDensity);
 		if (maceSlot == -1) return;
-
-		if (mc.options.useKey.isPressed() || mc.player.isUsingItem()) {
-			mc.options.useKey.setPressed(false);
-			if (mc.interactionManager != null) {
-				mc.interactionManager.stopUsingItem(mc.player);
-			}
-			shouldUseAfterAttack = true;
-		}
 
 		if (!SlotManager.isOwnerActive(this)) {
 			int ticks = delay.getRandomValueInt();
@@ -295,12 +303,7 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 
 		boolean inSafeReach = eyeToBox <= safeReach;
 		boolean rayHits = WorldUtils.doesRaycastHitEntity(mc.player, target, safeReach);
-		if (!rayHits && inSafeReach) {
-			Vec3d eyePos = mc.player.getEyePos();
-			Vec3d lookVec = WorldUtils.getPlayerLookVec(mc.player);
-			Box targetBox = target.getBoundingBox().expand(0.20);
-			rayHits = targetBox.raycast(eyePos, eyePos.add(lookVec.multiply(safeReach))).isPresent();
-		}
+
 
 		if (target.hurtTime > 1 && !isAboutToLand()) {
 			return;
@@ -319,19 +322,27 @@ public final class MaceSwap extends Module implements AttackListener, TickListen
 			return;
 		}
 
+		if (mc.player.isUsingItem() || mc.player.isRiding() || mc.player.isSpectator()) {
+			return;
+		}
+
+		if (actionSentThisTick || !AntibanbyDaduncs.canSwapSlotNow() || !AntibanbyDaduncs.canAttackNow() || AntibanbyDaduncs.isSlotPending()) {
+			return;
+		}
+
 		isSlamming = true;
 		try {
 			int ticks = Math.max(1, delay.getRandomValueInt());
 			if (SlotManager.swapToIfNeeded(this, maceSlot, inputSimulation.getValue(), ticks, switchBack.getValue(), this::restoreUseKeyIfNeeded)) {
-				if (mc.interactionManager != null && !AntibanbyDaduncs.isAttackSent() && !AntibanbyDaduncs.isMovementSent()) {
+				if (mc.interactionManager != null
+						&& mc.player.getInventory().getSelectedSlot() == maceSlot
+						&& !AntibanbyDaduncs.isSlotPending()
+						&& AntibanbyDaduncs.canAttackNow()) {
 					mc.interactionManager.attackEntity(mc.player, target);
 					mc.player.swingHand(Hand.MAIN_HAND);
 					actionSentThisTick = true;
+					pendingShieldBreakTarget = null;
 				}
-				if (inputSimulation.getValue()) {
-					MouseSimulation.mouseClick(GLFW.GLFW_MOUSE_BUTTON_LEFT);
-				}
-				pendingShieldBreakTarget = null;
 			}
 		} finally {
 			isSlamming = false;

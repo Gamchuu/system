@@ -112,6 +112,7 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
     private enum EquipState {
         IDLE,
         EQUIPPING,
+        USE_CHESTPLATE,
         RESTORING
     }
 
@@ -126,6 +127,7 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
     private final TimerUtils swapDebounceTimer = new TimerUtils();
     private boolean keyWasDown = false;
     private boolean actionSentThisTick = false;
+    private boolean usingChestplate = false;
 
     public ElytraSwap() {
         super(
@@ -226,6 +228,9 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
 
     @Override
     public void onItemUse(ItemUseEvent event) {
+        // Only our synchronous vanilla use attempt may pass the swap input lock.
+        // Other modules' listeners and vanilla interaction checks still run.
+        if (usingChestplate) return;
         if (equipState != EquipState.IDLE) {
             event.cancel();
             return;
@@ -292,7 +297,7 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
         PlayerEntity player = mc.player;
 
         if (equipState == EquipState.EQUIPPING) {
-            if (actionSentThisTick || AntibanbyDaduncs.isActionSent() || AntibanbyDaduncs.isSlotPending()) {
+            if (actionSentThisTick || player.isUsingItem() || !AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending()) {
                 return;
             }
 
@@ -303,8 +308,35 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
             }
 
             InventoryUtils.setInvSlot(chestSlot);
-            if (isChestplate(player.getMainHandStack())) {
-                mc.interactionManager.interactItem(player, Hand.MAIN_HAND);
+            equipState = EquipState.USE_CHESTPLATE;
+            currentStepDelayMs = Math.max(50L, randomDelay());
+            delayTimer.reset();
+        } else if (equipState == EquipState.USE_CHESTPLATE) {
+            if (actionSentThisTick || player.isUsingItem() || !AntibanbyDaduncs.canUseItemNow(Hand.MAIN_HAND) || AntibanbyDaduncs.isSlotPending()) {
+                return;
+            }
+
+            if (!isChestplateEquipped()) {
+                if (!isChestplate(player.getMainHandStack())) {
+                    // The selected stack may have changed while waiting.
+                    equipState = EquipState.EQUIPPING;
+                    currentStepDelayMs = Math.max(50L, randomDelay());
+                    delayTimer.reset();
+                    return;
+                }
+                usingChestplate = true;
+                try {
+                    dlindustries.uk.daduncs.utils.WorldUtils.useItem(player, Hand.MAIN_HAND);
+                } finally {
+                    usingChestplate = false;
+                }
+                // A valid use can open a container or be blocked by mining.
+                // Neither means that the chestplate was equipped.
+                if (!isChestplateEquipped()) {
+                    currentStepDelayMs = Math.max(50L, randomDelay());
+                    delayTimer.reset();
+                    return;
+                }
             }
 
             int restoreSlot = getRestoreSlot();
@@ -318,7 +350,7 @@ public final class ElytraSwap extends Module implements TickListener, AttackList
 
             finishEquip();
         } else if (equipState == EquipState.RESTORING) {
-            if (actionSentThisTick || AntibanbyDaduncs.isActionSent() || AntibanbyDaduncs.isSlotPending()) {
+            if (actionSentThisTick || player.isUsingItem() || !AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending()) {
                 return;
             }
 

@@ -21,6 +21,7 @@
 package dlindustries.uk.daduncs.managers;
 
 import dlindustries.uk.daduncs.event.events.TickListener;
+import dlindustries.uk.daduncs.imixin.IKeyBinding;
 import dlindustries.uk.daduncs.module.Module;
 import dlindustries.uk.daduncs.utils.InventoryUtils;
 import net.minecraft.client.option.KeyBinding;
@@ -35,6 +36,7 @@ public final class SlotManager implements TickListener {
     public static final SlotManager INSTANCE = new SlotManager();
 
     private static final Deque<SwapState> stack = new ArrayDeque<>();
+    private static KeyBinding pressedHotbarKey;
 
     private SlotManager() {}
 
@@ -75,17 +77,18 @@ public final class SlotManager implements TickListener {
     }
 
     public static boolean swapTo(Module owner, int targetSlot, boolean inputSimulation, int restoreDelayTicks, boolean restoreOnEnd, Runnable onEnd) {
-        if (owner == null || mc.player == null) return false;
+        if (owner == null || mc.player == null || mc.currentScreen != null) return false;
         if (targetSlot < 0 || targetSlot > 8) return false;
+        if (!AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending()) return false;
 
         SwapState top = stack.peek();
         if (top != null && top.owner == owner) {
+            if (!setInvSlot(targetSlot, inputSimulation)) return false;
             top.targetSlot = targetSlot;
             top.inputSimulation = inputSimulation;
             top.restoreOnEnd = restoreOnEnd;
             top.restoreTick = restoreDelayTicks < 0 ? Long.MAX_VALUE : mc.player.age + restoreDelayTicks;
             top.onEnd = onEnd;
-            setInvSlot(targetSlot, inputSimulation);
             return true;
         }
 
@@ -96,6 +99,8 @@ public final class SlotManager implements TickListener {
             return true;
         }
 
+        if (!setInvSlot(targetSlot, inputSimulation)) return false;
+
         SwapState rootState = stack.peekLast();
         int rootSlot = rootState != null ? rootState.rootSlot : previousSlot;
         boolean rootInputSimulation = rootState != null ? rootState.rootInputSimulation : inputSimulation;
@@ -103,7 +108,6 @@ public final class SlotManager implements TickListener {
         long restoreTick = restoreDelayTicks < 0 ? Long.MAX_VALUE : mc.player.age + restoreDelayTicks;
 
         stack.push(new SwapState(owner, rootSlot, rootInputSimulation, targetSlot, inputSimulation, restoreOnEnd, restoreTick, onEnd));
-        setInvSlot(targetSlot, inputSimulation);
         return true;
     }
 
@@ -164,13 +168,19 @@ public final class SlotManager implements TickListener {
     }
 
     public static void clear() {
+        releasePressedHotbarKey();
         stack.clear();
     }
 
     @Override
     public void onTick() {
+        releasePressedHotbarKey();
         if (mc.player == null) {
             clear();
+            return;
+        }
+
+        if (mc.currentScreen != null) {
             return;
         }
 
@@ -178,7 +188,7 @@ public final class SlotManager implements TickListener {
             SwapState state = stack.peek();
             if (mc.player.age < state.restoreTick) break;
 
-            if (AntibanbyDaduncs.isActionSent() || AntibanbyDaduncs.isSlotPending()) {
+            if (mc.player.isUsingItem() || !AntibanbyDaduncs.canSwapSlotNow() || AntibanbyDaduncs.isSlotPending()) {
                 break;
             }
 
@@ -197,7 +207,7 @@ public final class SlotManager implements TickListener {
         SwapState root = stack.peekLast();
         if (root == null) root = fallbackRoot;
 
-        if (root != null && mc.player != null) {
+        if (root != null && mc.player != null && mc.currentScreen == null) {
             setInvSlot(root.rootSlot, root.rootInputSimulation);
         }
 
@@ -210,7 +220,7 @@ public final class SlotManager implements TickListener {
     private static void endState(SwapState state, boolean restore, boolean forceRestore) {
         if (state == null) return;
 
-        if (restore && mc.player != null && (forceRestore || state.restoreOnEnd)) {
+        if (restore && mc.player != null && mc.currentScreen == null && (forceRestore || state.restoreOnEnd)) {
             setInvSlot(state.rootSlot, state.rootInputSimulation);
         }
 
@@ -225,21 +235,31 @@ public final class SlotManager implements TickListener {
         }
     }
 
-    public static void setInvSlot(int slot, boolean inputSimulation) {
-        if (slot < 0 || slot > 8 || mc.player == null) return;
+    private static void releasePressedHotbarKey() {
+        if (pressedHotbarKey != null) {
+            ((IKeyBinding) pressedHotbarKey).resetPressed();
+            pressedHotbarKey = null;
+        }
+    }
 
-        if (mc.player.getInventory().getSelectedSlot() == slot) return;
+    public static boolean setInvSlot(int slot, boolean inputSimulation) {
+        if (slot < 0 || slot > 8 || mc.player == null || mc.currentScreen != null) return false;
 
+        if (mc.player.getInventory().getSelectedSlot() == slot) return true;
+
+        if (!InventoryUtils.setInvSlot(slot)) return false;
+
+        releasePressedHotbarKey();
         if (inputSimulation) {
             if (mc.options != null && mc.options.hotbarKeys != null && slot < mc.options.hotbarKeys.length) {
                 KeyBinding key = mc.options.hotbarKeys[slot];
                 if (key != null) {
                     key.setPressed(true);
+                    pressedHotbarKey = key;
                 }
             }
         }
-
-        InventoryUtils.setInvSlot(slot);
+        return true;
     }
 
     private static final class SwapState {

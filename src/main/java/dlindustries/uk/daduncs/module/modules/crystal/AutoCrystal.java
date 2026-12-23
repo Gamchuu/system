@@ -30,7 +30,9 @@ import dlindustries.uk.daduncs.module.setting.bool;
 import dlindustries.uk.daduncs.module.setting.bind;
 import dlindustries.uk.daduncs.module.setting.number;
 import dlindustries.uk.daduncs.utils.*;
+import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.decoration.EndCrystalEntity;
 import net.minecraft.entity.effect.StatusEffectInstance;
@@ -63,7 +65,7 @@ public final class AutoCrystal extends Module implements TickListener, ItemUseLi
 	private final bool fakePunch = new bool(EncryptedString.of("Fake Punch"), false)
 			.setDescription(EncryptedString.of("Will hit every entity and block if you miss a hitcrystal"));
 	private final bool clickSimulation = new bool(EncryptedString.of("Click Simulation"), false)
-			.setDescription(EncryptedString.of("Makes the CPS hud think you're legit"));
+			.setDescription(EncryptedString.of("Records module clicks as simulated input"));
 	private final bool damageTick = new bool(EncryptedString.of("Damage Tick"), false)
 			.setDescription(EncryptedString.of("Times your crystals for a perfect d-tap"));
 	private final bool antiWeakness = new bool(EncryptedString.of("Anti-Weakness"), false)
@@ -104,25 +106,28 @@ public final class AutoCrystal extends Module implements TickListener, ItemUseLi
 	public void onDisable() {
 		eventManager.remove(TickListener.class, this);
 		eventManager.remove(ItemUseListener.class, this);
+		crystalling = false;
+		wasPressed = false;
 		antiWeaknessRestoreSlot = -1;
 		super.onDisable();
 	}
 
 	@Override
 	public void onTick() {
-		if (mc.currentScreen != null)
+		if (mc.player == null || mc.world == null || mc.currentScreen != null)
 			return;
 
 		if (antiWeaknessRestoreSlot != -1) {
 			if (!mc.player.getMainHandStack().isOf(Items.END_CRYSTAL) && !WorldUtils.isSword(mc.player.getMainHandStack())) {
 				antiWeaknessRestoreSlot = -1;
-			} else if (!AntibanbyDaduncs.isActionSent() && !AntibanbyDaduncs.isSlotPending()) {
+			} else if (!mc.player.isUsingItem() && AntibanbyDaduncs.canSwapSlotNow() && !AntibanbyDaduncs.isSlotPending()) {
 				dlindustries.uk.daduncs.managers.Recorder tm = dlindustries.uk.daduncs.managers.Recorder.getInstance();
 				if (tm != null) {
 					tm.recordModuleEvent("AutoCrystal", "ANTI_WEAKNESS_RESTORE", "Restoring slot to previousSlot " + antiWeaknessRestoreSlot + " at tick start", null);
 				}
-				InventoryUtils.setInvSlot(antiWeaknessRestoreSlot);
-				antiWeaknessRestoreSlot = -1;
+				if (InventoryUtils.setInvSlot(antiWeaknessRestoreSlot)) {
+					antiWeaknessRestoreSlot = -1;
+				}
 			}
 		}
 
@@ -160,6 +165,7 @@ public final class AutoCrystal extends Module implements TickListener, ItemUseLi
 		if (!isKeyDown) {
 
 			if (wasPressed) {
+				antiWeaknessRestoreSlot = -1;
 				if (mc.crosshairTarget instanceof EntityHitResult hit) {
 					attemptBreakEntity(hit, true);
 				}
@@ -168,7 +174,6 @@ public final class AutoCrystal extends Module implements TickListener, ItemUseLi
 				breakTimer.reset();
 				crystalling = false;
 				wasPressed = false;
-				antiWeaknessRestoreSlot = -1;
 			}
 			return;
 		}
@@ -186,11 +191,9 @@ public final class AutoCrystal extends Module implements TickListener, ItemUseLi
 			if (mc.crosshairTarget.getType() == HitResult.Type.BLOCK) {
 
 				if ((!dontPlace || isFirstPlace) && randomInt <= placeChance.getValueInt()) {
-					if (!AntibanbyDaduncs.isActionSent() && !AntibanbyDaduncs.isSlotPending()) {
+					if (mc.interactionManager != null && !mc.interactionManager.isBreakingBlock()
+							&& AntibanbyDaduncs.canInteractBlockNow(Hand.MAIN_HAND, hit) && !AntibanbyDaduncs.isSlotPending()) {
 						if ((BlockUtils.isBlock(hit.getBlockPos(), Blocks.OBSIDIAN) || BlockUtils.isBlock(hit.getBlockPos(), Blocks.BEDROCK)) && CrystalUtils.canPlaceCrystalClientAssumeObsidian(hit.getBlockPos())) {
-
-							if (clickSimulation.getValue())
-								MouseSimulation.mouseClick(GLFW.GLFW_MOUSE_BUTTON_RIGHT);
 
 							dlindustries.uk.daduncs.managers.Recorder tm = dlindustries.uk.daduncs.managers.Recorder.getInstance();
 							if (tm != null) {
@@ -198,9 +201,11 @@ public final class AutoCrystal extends Module implements TickListener, ItemUseLi
 										"WorldUtils.placeBlock at " + hit.getBlockPos().toShortString() + " side=" + hit.getSide() + ", placeTimer=" + placeTimer.getElapsedTime() + "ms", null);
 							}
 
-							WorldUtils.placeBlock(hit, true);
-
-							placeTimer.reset();
+							if (WorldUtils.placeBlock(hit, true)) {
+								if (clickSimulation.getValue())
+									MouseSimulation.mouseClick(GLFW.GLFW_MOUSE_BUTTON_RIGHT);
+								placeTimer.reset();
+							}
 						}
 					}
 				}
@@ -211,17 +216,20 @@ public final class AutoCrystal extends Module implements TickListener, ItemUseLi
 						if (BlockUtils.isBlock(hit.getBlockPos(), Blocks.OBSIDIAN) || BlockUtils.isBlock(hit.getBlockPos(), Blocks.BEDROCK))
 							return;
 
-						if (!AntibanbyDaduncs.isAttackSent() && !AntibanbyDaduncs.isSlotPending()) {
+						if (!canFakePunchBlock(hit.getBlockPos()))
+							return;
+
+						if (AntibanbyDaduncs.canStartStopDigNow() && !AntibanbyDaduncs.isSlotPending()) {
 							if (clickSimulation.getValue()) {
-								if (BlockUtils.isBlock(hit.getBlockPos(), Blocks.OBSIDIAN) || BlockUtils.isBlock(hit.getBlockPos(), Blocks.BEDROCK)) {
-									if (CrystalUtils.canPlaceCrystalClientAssumeObsidian(hit.getBlockPos()))
-										MouseSimulation.mouseClick(GLFW.GLFW_MOUSE_BUTTON_LEFT);
-								} else MouseSimulation.mouseClick(GLFW.GLFW_MOUSE_BUTTON_LEFT);
+								MouseSimulation.mouseClick(GLFW.GLFW_MOUSE_BUTTON_LEFT);
 							}
 
-							mc.interactionManager.attackBlock(hit.getBlockPos(), hit.getSide());
-							mc.player.swingHand(Hand.MAIN_HAND);
-							mc.interactionManager.updateBlockBreakingProgress(hit.getBlockPos(), hit.getSide());
+							boolean brokeOrProgressed = mc.interactionManager.isBreakingBlock()
+									? mc.interactionManager.updateBlockBreakingProgress(hit.getBlockPos(), hit.getSide())
+									: mc.interactionManager.attackBlock(hit.getBlockPos(), hit.getSide());
+							if (brokeOrProgressed) {
+								mc.player.swingHand(Hand.MAIN_HAND);
+							}
 
 							breakTimer.reset();
 						}
@@ -237,7 +245,7 @@ public final class AutoCrystal extends Module implements TickListener, ItemUseLi
 			if (mc.crosshairTarget.getType() == HitResult.Type.MISS) {
 				if (fakePunch.getValue()) {
 					if (!dontBreak && randomInt <= breakChance.getValueInt()) {
-						if (!AntibanbyDaduncs.isAttackSent() && !AntibanbyDaduncs.isSlotPending()) {
+						if (AntibanbyDaduncs.canSwingAirNow()) {
 							if (mc.interactionManager.hasLimitedAttackSpeed())
 								mc.attackCooldown = 10;
 
@@ -276,7 +284,7 @@ public final class AutoCrystal extends Module implements TickListener, ItemUseLi
 		if (!fakePunch.getValue() && !(entity instanceof EndCrystalEntity || entity instanceof SlimeEntity))
 			return;
 
-		if (AntibanbyDaduncs.isBlockActionSent() || AntibanbyDaduncs.isAttackSent() || AntibanbyDaduncs.isSlotPending() || AntibanbyDaduncs.isMovementSent())
+		if (!AntibanbyDaduncs.canAttackNow())
 			return;
 
 		int previousSlot = mc.player.getInventory().getSelectedSlot();
@@ -289,10 +297,16 @@ public final class AutoCrystal extends Module implements TickListener, ItemUseLi
 		}
 
 		if (needAntiWeakness) {
+			if (!AntibanbyDaduncs.canSwapSlotNow()) {
+				return;
+			}
 			if (tm != null) {
 				tm.recordModuleEvent("AutoCrystal", "ANTI_WEAKNESS_SWAP", "Selecting sword (slot=" + previousSlot + " -> sword)", null);
 			}
 			InventoryUtils.selectSword();
+			if (AntibanbyDaduncs.isSlotPending()) {
+				return;
+			}
 		}
 
 		if (clickSimulation.getValue())
@@ -339,6 +353,30 @@ public final class AutoCrystal extends Module implements TickListener, ItemUseLi
 				event.cancel();
 			}
 		}
+	}
+
+	private boolean canFakePunchBlock(net.minecraft.util.math.BlockPos pos) {
+		if (mc.world == null || mc.player == null)
+			return false;
+		if (mc.player.getMainHandStack().contains(DataComponentTypes.PIERCING_WEAPON))
+			return false;
+
+		BlockState state = mc.world.getBlockState(pos);
+		if (state.isAir()
+				|| state.isOf(Blocks.WATER)
+				|| state.isOf(Blocks.LAVA)
+				|| state.isOf(Blocks.BUBBLE_COLUMN)
+				|| state.isOf(Blocks.MOVING_PISTON)
+				|| state.isOf(Blocks.FIRE)
+				|| state.isOf(Blocks.SOUL_FIRE)) {
+			return false;
+		}
+		if (state.isOf(Blocks.LIGHT)
+				&& !mc.player.getMainHandStack().isOf(Items.LIGHT)
+				&& !mc.player.getOffHandStack().isOf(Items.LIGHT)) {
+			return false;
+		}
+		return state.getHardness(mc.world, pos) >= 0.0f;
 	}
 
 	private boolean friendNear() {
